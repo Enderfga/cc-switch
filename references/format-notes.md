@@ -1,4 +1,4 @@
-# 格式核实记录（2026-09-12）
+# 格式核实记录（2026-09-12 起；agy 部分 2026-11-23）
 
 核实版本：**Codex CLI 0.153.4**（源码 tag `rust-v0.153.4`）和 **Claude Code 2.1.269**（JS bundle
 在 `~/.local/share/claude/versions/2.1.269` 里）。每条都注明了对照的代码位置。任一边升级后 resume 出问题，按这里逐项复查。
@@ -54,8 +54,64 @@
 
 ## 端到端验证（2026-09-12 实测通过）
 
-- Claude Code → Codex（隔离的 CODEX_HOME）：无界面 resume 能回答历史中的请求和工具细节；TUI 渲染历史及迁移标记，隐藏块不显示。
-- Codex → Claude Code：无界面 resume 能回答历史中的交付物、工具命令和助手文字细节；TUI 渲染正常，没有模型恢复警告。
-- 往返 Claude Code → Codex → Claude Code：工具输出细节继续保留。
-- `--launch tmux`：非默认 home 通过 `tmux new-session -e` 传入；启动命令取决于用户配置。
+- CC 会话 6560ea70 → Codex（隔离的 CODEX_HOME）：`codex exec resume` 能答出最初请求、根因和修法（`kill -9 90929`，
+  来自工具块），并原样引用了一条工具命令；Codex TUI 渲染了历史，隐藏块不显示，结尾有迁移标记。
+- Codex 会话 01a08137 → CC：`claude -p --resume` 答对了交付物和工具命令；只出现在 assistant 文字里的
+  "9 月 22 日"也答出来了（说明 `<synthetic>` 消息被发给了模型）；CC TUI 渲染正常，没有模型恢复警告。
+- 往返 CC → Codex → CC：原 CC 工具输出里的 PID 90929 → 29128 等细节都保留下来，模型能说清三段迁移链。
+- `--launch tmux`：`zsh -ic 'cx resume <id>'` 展开成 `codex --dangerously-bypass-approvals-and-sandbox resume <id>`，
+  非默认 home 通过 `tmux new-session -e` 传进去。
 - 在 Codex seatbelt 沙箱里执行 `switch`：能正确判断出 Codex → CC 方向（`CODEX_SANDBOX` 优先）。
+
+## CC 登录凭据与 CLAUDE_CONFIG_DIR（2026-10-31 核实，CC 2.1.316）
+
+macOS 钥匙串条目名由 `K2()` 生成：`Claude Code${OAUTH_FILE_SUFFIX}-credentials`，只要设置了
+`CLAUDE_CONFIG_DIR`（且没设 `CLAUDE_SECURESTORAGE_CONFIG_DIR`），就追加 `-<sha256(目录)[:8]>`。
+所以 `CLAUDE_CONFIG_DIR=~/.claude` 和不设是两个登录身份。拉起默认 home 时必须 `unset`，不能 export 默认值。
+
+## Antigravity (agy)：读取（agy → CC / Codex）（2026-11-23 核实，agy 1.5.14）
+
+| 事实 | 依据 |
+|---|---|
+| 每个会话是 `~/.gemini/antigravity-cli/conversations/<id>.db`（SQLite，WAL 模式）。`steps(idx, step_type, status, step_payload, …)`，`step_payload` 是序列化的 `gemini_coder.Step` | `.schema`；`type.googleapis.com/gemini_coder.Step` 出现在 payload 里 |
+| 字段号取自 agy 二进制里编译进去的 FileDescriptorProto（Go protobuf 的 rawDesc）：在二进制里找 `\x0a<长度>third_party/gemini_coder/proto/trajectory.proto` 这类串，从那里按 FileDescriptorProto 解析，用 `google.protobuf.descriptor_pb2` 打印 `Step`、`CortexStep*`、`ChatToolCall` 等消息 | 用到的 proto：`third_party/gemini_coder/proto/trajectory.proto`、`third_party/jetski/cortex_pb/cortex.proto`、`third_party/jetski/codeium_common_pb/codeium_common.proto` |
+| 字段号实际上不会变：agy 自己要能恢复旧会话，存储格式必须向后兼容 | — |
+| Step：1 type、4 status、5 metadata；oneof payload 随 type：14 USER_INPUT→19，15 PLANNER_RESPONSE→20，132 GENERIC（所有工具结果）→140，101 SYSTEM_MESSAGE→114，23 CHECKPOINT→30，98 CONVERSATION_HISTORY→111，17 ERROR_MESSAGE→24。全机 165 个会话里只出现过这 7 种 | `CortexStepType` 枚举；全量统计 |
+| status：2 RUNNING、3 DONE、4 INVALID（跳过）、5 CLEARED、6 CANCELED、7 ERROR、12 INTERRUPTED | `CortexStepStatus` |
+| metadata：1 created_at（Timestamp {1 秒, 2 纳秒}）、3 source（2 MODEL、3 USER_IMPLICIT、4 USER_EXPLICIT、5 SYSTEM）、4 tool_call（ChatToolCall {1 id, 2 name, 3 arguments_json}） | `CortexStepMetadata` |
+| USER_INPUT：2 user_response；3 items（TextOrScopeItem {1 text \| 2 scope item}）；5 images；9 media；12 user_config，其中 12 是 workspace 的 file:// URI | `CortexStepUserInput` |
+| PLANNER_RESPONSE：1 response、8 modified_response、3 thinking（不迁）、7 tool_calls | `CortexStepPlannerResponse` |
+| GENERIC：工具名/参数在 metadata.tool_call；140.2 = GenericStepResult {1 result（模型看到的输出）, 7 full_output_uri（brain 下的 output.txt）} | `CortexStepGeneric`、`GenericStepResult` |
+| CHECKPOINT = agy 的上下文压缩：30.5 session_summary、30.12 包含到第几步。之前的步骤被标成 CLEARED：用户消息只剩 items 里的文本，planner 的 tool_calls 和工具输出被清掉，回复文字还在 | 实测 eae6cdc8（357 步、5 个检查点） |
+| SYSTEM_MESSAGE：114.1 message、114.3 event_type（`task_notification`、`*_reminder` 等） | 实测 |
+| 标题 / 工作目录 / 最后活动时间看 `conversation_summaries.db`（title、preview、workspace_uris = JSON 数组、last_modified_time、nesting_depth > 0 是子 agent）。会话库文件的 mtime 会被批量改写（11-23 03:47 全部被改过一次），不能拿来排序 | `.schema`；实测 |
+| `brain/<id>/.system_generated/logs/transcript_full.jsonl` 是 agy 自己导出的可读记录，但常常缺最后的步骤（164 个会话里有 18 个比数据库少，正好缺最新的回复或报错），所以只在说明里作为"可 grep 的副本"提供，不当数据源 | 全量比对 |
+| 读法：`sqlite3` 以 `file:...?mode=ro` 打开；WAL 读者不阻塞 agy 写入；只读打开失败时复制 db + wal 再读 | — |
+
+## Antigravity (agy)：写入（CC / Codex → agy）（2026-12-06 升级核实，agy 1.5.25 / CC 2.1.337）
+
+- 不生成原生会话。回放写成一段文本：首行 `# 会话主题：<title>` + `<external_handoff_note>`（带"迁移编号"）+ 可选 `<external_handoff_project_context>`（CC → agy 自动桥接当前目录 `CLAUDE.md` 与 Claude `MEMORY.md`，因 agy 只自动加载 `GEMINI.md` / `AGENTS.md`）+ 行首的 `<external_handoff_history>` 块 + 结尾标记 + 结构化接管确认提示（3–5 行概括项目/进展/待办，不调工具）。
+- **标题修复**：早期首条消息以 `<external_handoff_note>` 开头、以"请先用一两句话确认已经接上"结尾时，agy 的标题生成模型会直接回答尾句，导致所有迁移会话在 `conversation_summaries.db` 与 Nexus Fleet 里都变成"收到，已接管会话。请指示。"。现在双保险：① 首行加 `# 会话主题：<title>` 并改写尾句，agy 自动标题即准确；② `verify_agy` 确认接上且空闲后，在 tmux 窗口发送官方 `/rename <name>`（agy 1.5.x 原生支持）同步为 `[cc] <原标题>`。
+- **`workspace_uris` 修复**：`agy --prompt-interactive` 不带 `--add-dir` 时会把 `conversation_summaries.db` 里的 `workspace_uris` 留空（导致 `list --cwd` 和后续切出找不到目录）；实测加上 `--add-dir <cwd>` 后 `workspace_uris` 立即正常落盘为 `["file://<cwd>"]`。
+- **预算与 `ARG_MAX` 护栏**：agy 运行 1M 上下文的 Gemini 4，默认预算提至 120k tokens。macOS `ARG_MAX` 为 1 MiB（实测单参数 800 KB 可行，无 Linux 128 KB `MAX_ARG_STRLEN` 限制）；脚本设 650 KB 硬上限，超出时自动将完整回放落盘为 `~/.cache/cc-switch/agy-archive-*.md`（保留 7 天），内联消息缩回安全体积并附路径供 `read_file`。
+- **CC 2.1.337 读取改进**：
+  - 大文件（>8 MB，如 800 MB 长会话）从尾部按 8 MB → 32 MB → 128 MB 递增扫描，直到链回溯到 `parentUuid:null`；783 MB 会话加载从 ~10 秒降到 ~0.3 秒。
+  - `cwd` 取有效链上最新的 `cwd`（不再卡在文件首行旧目录）；休眠记录 `--from <名>` 优先采用休眠清单里的 `cwd`。
+  - 允许压缩后 0 轮（仅 `preamble` 压缩摘要）会话迁移；CC → agy 遇到压缩后 0 轮时默认沿 `compact_boundary.logicalParentUuid` 跨一级回溯，同时保留最新压缩摘要与压缩前轮次。
+  - `isApiErrorMessage: true`（如分类器拦截）不作为助手回复回放，改写为上下文注记。
+- 核实看会话库：新出现的 `.db` 里第一条 USER_INPUT 带本次迁移编号，且其后有 status=DONE 的 PLANNER_RESPONSE；若出现 `AGY_ERROR` 步骤或屏幕出现未登录/配额报错则立即早停失败，不再等满 150 秒。
+- agy 的信任记录在 `~/.gemini/antigravity-cli/settings.json` 的 `trustedWorkspaces`，按精确路径（`/Users/you` 已信任不代表子目录信任），
+  新目录会弹 "Do you trust the contents of this project?"，默认高亮 Yes。实测框还停在界面上时，第一条消息已经处理完、回复已写进会话库，所以核实要同时看界面上没有这个框。
+- 再从 agy 转出去时，第一条消息允许以 `# 会话主题：...` 开头；`<external_handoff_history>` 块原样作为携带上下文，旧说明与 `<external_handoff_project_context>` 均丢弃（避免切回 CC 时重复叠加）。提取时必须按行首锚定。
+- `agy_open` 改为上下文管理器：只读回退复制时同步带 `-wal` / `-shm`，退出自动删除临时目录。
+- agy 给它执行的命令设 `ANTIGRAVITY_CONVERSATION_ID`（还有 `ANTIGRAVITY_TRAJECTORY_ID`、`ANTIGRAVITY_AGENT` 等），进程名是 `agy`，命令直接挂在 agy 进程下。
+- 界面：忙时左下角 `esc to cancel`，空闲 `? for shortcuts` 或自定义 statusLine；长命令会被移到后台任务（footer 显示 `1 task(s)`）。
+
+## 端到端验证（2026-11-23 实测通过）
+
+- CC 合成会话 → agy（tmux，`ca`）：agy 第一句回复就复述出端口、模式、暗号和"下一步改 9000"；之后让它跑命令再问，答案仍对。
+- 该 agy 会话 → CC：`claude -p --resume` 三问全对（暗号、端口、agy 里最后执行的 `sleep 25`）；→ Codex：`codex exec resume` 同样全对。
+- 在 agy 窗口里执行 `switch --launch tmux`：识别为 agy、切回 CC 核实通过，原 agy 窗口自动关闭。
+- 在 CC 窗口里执行 `switch --to agy --launch tmux --target-cwd <新目录>`：信任框被自动确认，agy 接上，原 CC 窗口自动关闭。
+  这一步发现并修了一个问题：新 agy 进程的命令行参数里有整段历史（提到原会话名），被当成"指向原窗口的依赖"而阻止关窗；现在排除目标会话自己的进程树。
+- `agy --dangerously-skip-permissions --conversation <id> -p "…"` 可以做无界面探针。
