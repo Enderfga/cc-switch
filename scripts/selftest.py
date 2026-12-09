@@ -565,7 +565,21 @@ def main():
                   ("X" * 1000) in arch_ov.read_text(encoding="utf-8"),
                   "write_agy splits oversized prompt into persistent archive_file")
 
-        # 4. verify_agy fast-fails on AGY_ERROR step + rename_agy_tmux sends /rename
+        # 4. verify_agy ignores intermediate tool-call PLANNER steps, fast-fails on AGY_ERROR, + Braille BUSY_RE
+        mid_id = "a9000000-1111-4222-8333-777777777776"
+        make_agy_conversation(tmp, mid_id, [
+            agy_step(S.AGY_USER_INPUT, S.AGY_DONE, {2: "迁移编号：midnonce123"}, src=4),
+            agy_step(S.AGY_PLANNER, S.AGY_DONE, {7: [{1: "tc1", 2: "read_file", 3: "{}"}]}),
+        ], cwd=new_cwd)
+        with patch.object(sw, "AGY_DIR", tmp / "agy"):
+            check(sw.agy_handoff_conversation("midnonce123", 0) == (mid_id, False),
+                  "intermediate tool-calling PLANNER step does not count as finished reply")
+        check(bool(sw.BUSY_RE.search("⣷  Working...")) and bool(sw.BUSY_RE.search("⣽  Rendering... 28s")),
+              "agy 1.5.25 Braille spinner recognised as busy")
+        check(sw._agy_clean_subject("[cc] /model", tr_ov, "/tmp/demo_proj") == "demo_proj" and
+              sw._agy_clean_subject("[cc] 思考", tr_ov, "/tmp/demo_proj") == "demo_proj",
+              "garbage slash/stub CC titles fall back to project dir name")
+
         err_id = "a9000000-1111-4222-8333-777777777777"
         make_agy_conversation(tmp, err_id, [
             agy_step(S.AGY_USER_INPUT, S.AGY_DONE, {2: "迁移编号：errnonce123"}, src=4),

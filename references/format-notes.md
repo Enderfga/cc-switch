@@ -91,7 +91,8 @@ macOS 钥匙串条目名由 `K2()` 生成：`Claude Code${OAUTH_FILE_SUFFIX}-cre
 ## Antigravity (agy)：写入（CC / Codex → agy）（2026-12-06 升级核实，agy 1.5.25 / CC 2.1.337）
 
 - 不生成原生会话。回放写成一段文本：首行 `# 会话主题：<title>` + `<external_handoff_note>`（带"迁移编号"）+ 可选 `<external_handoff_project_context>`（CC → agy 自动桥接当前目录 `CLAUDE.md` 与 Claude `MEMORY.md`，因 agy 只自动加载 `GEMINI.md` / `AGENTS.md`）+ 行首的 `<external_handoff_history>` 块 + 结尾标记 + 结构化接管确认提示（3–5 行概括项目/进展/待办，不调工具）。
-- **标题修复**：早期首条消息以 `<external_handoff_note>` 开头、以"请先用一两句话确认已经接上"结尾时，agy 的标题生成模型会直接回答尾句，导致所有迁移会话在 `conversation_summaries.db` 与 Nexus Fleet 里都变成"收到，已接管会话。请指示。"。现在双保险：① 首行加 `# 会话主题：<title>` 并改写尾句，agy 自动标题即准确；② `verify_agy` 确认接上且空闲后，在 tmux 窗口发送官方 `/rename <name>`（agy 1.5.x 原生支持）同步为 `[cc] <原标题>`。
+- **标题修复**：早期首条消息以 `<external_handoff_note>` 开头、以"请先用一两句话确认已经接上"结尾时，agy 的标题生成模型会直接回答尾句，导致所有迁移会话在 `conversation_summaries.db` 与 Nexus Fleet 里都变成"收到，已接管会话。请指示。"。现在：① 首行加 `# 会话主题：<title>`（自动过滤 `/model` 或过短的无效旧标题，回退为目录名）并改写尾句，agy 自动标题即准确；② **默认不再自动往窗口里发 `/rename`**（此前默认发 `/rename` 既会在界面弹出 `> /rename`，还会把 CC 几周前的过期 `ai-title` 如 `[cc] Chrome 浏览器访问权限`、`[cc] /model` 套到新会话上），仅当用户显式传 `--name` 且 agy 真正完成最终文字回复并空闲后才执行 `/rename`。
+- **完成判定与忙态检测修复（2026-12-08）**：`agy_handoff_conversation` 改为要求 `PLANNER_RESPONSE` 无 `tool_calls` 且含非空文字才算接上（防止模型中途调工具时提前判定完成）；`BUSY_RE` 增加 agy 1.5.25 自定义 `statusLine` 下隐藏 `esc to cancel` 后的盲文旋转指示符 `[⠋-⠏]\s+\S`。
 - **`workspace_uris` 修复**：`agy --prompt-interactive` 不带 `--add-dir` 时会把 `conversation_summaries.db` 里的 `workspace_uris` 留空（导致 `list --cwd` 和后续切出找不到目录）；实测加上 `--add-dir <cwd>` 后 `workspace_uris` 立即正常落盘为 `["file://<cwd>"]`。
 - **预算与 `ARG_MAX` 护栏**：agy 运行 1M 上下文的 Gemini 4，默认预算提至 120k tokens。macOS `ARG_MAX` 为 1 MiB（实测单参数 800 KB 可行，无 Linux 128 KB `MAX_ARG_STRLEN` 限制）；脚本设 650 KB 硬上限，超出时自动将完整回放落盘为 `~/.cache/cc-switch/agy-archive-*.md`（保留 7 天），内联消息缩回安全体积并附路径供 `read_file`。
 - **CC 2.1.337 读取改进**：

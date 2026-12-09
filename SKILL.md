@@ -20,7 +20,7 @@ The source transcript is never modified. With `--launch tmux`, once the destinat
 1. Run `python3 <skill-dir>/scripts/agent_switch.py switch --launch tmux` when tmux is available. Otherwise omit `--launch tmux` and return the printed manual resume command. From Claude Code the default target is agy if it is installed, otherwise Codex; from Codex or agy it is Claude Code. Use `--to claude|codex|agy` to choose.
 2. Read the script's verification and source-pane lines (it waits up to 150 s):
    - Claude Code / Codex destination: verified when the closing migration marker appears. If a Codex update prompt blocks startup, the script skips it for this run only; do not upgrade or change persistent preferences without authorization.
-   - agy destination: the first message is visible in the window, so the screen proves nothing. The script checks agy's conversation database for a conversation whose first message carries this run's migration id and waits for agy's reply. It stops early if agy reports an error, is not logged in, or is out of quota. The first time agy opens a directory it asks whether to trust it; the source session already worked there, so the script answers Yes once and says so. After a successful start it renames the agy conversation to the source title with agy's `/rename`.
+   - agy destination: the first message is visible in the window, so the screen proves nothing. The script checks agy's conversation database for a conversation whose first message carries this run's migration id and waits for agy's reply. It stops early if agy reports an error, is not logged in, or is out of quota. The first time agy opens a directory it asks whether to trust it; the source session already worked there, so the script answers Yes once and says so. agy names the conversation itself from the first message's subject line; only with an explicit `--name` does the script rename it with agy's `/rename`, once agy is idle.
    - "Not verified": inspect the window (`tmux capture-pane -p -t '=<session-name>:' -S -40`); the source pane is left open.
    - Source pane "kept": background jobs (scheduled wake-ups, watchers) still point at the old pane or session name. Report them; the source closes once the new session repoints them, or after 6 hours.
    Do not send a new prompt in the destination session on the user's behalf.
@@ -38,7 +38,7 @@ Run `python3 <skill-dir>/scripts/agent_switch.py` with:
 | Latest in a directory | `to-agy --latest --cwd DIR` (`--src claude\|codex\|agy` picks the side) |
 | Preview conversion | `--dry-run --dump /tmp/handoff.md` (for agy, the dump is the first message itself) |
 | List sessions | `list [--engine claude\|codex\|agy] [--cwd DIR] [-n 20]` |
-| Change target directory/title | `--target-cwd DIR` / `--name TITLE` (`--name ""` skips agy's rename) |
+| Change target directory/title | `--target-cwd DIR` / `--name TITLE` (for agy, given explicitly, applied with its `/rename`) |
 | History budget | `--budget 300000` |
 | agy model / reasoning effort | `--model <model>` / `--effort low\|medium\|high\|xhigh\|max` |
 | Pre-compaction turns (Claude Code source) | `--before-compact` / `--no-before-compact` |

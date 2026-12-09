@@ -1970,7 +1970,10 @@ PROMPT_KEEP_S = 7 * 86400      # unverified first-message files & overflow archi
 def _agy_clean_subject(name: str, tr: Transcript, cwd: str) -> str:
     base = re.sub(r"^(\[(?:cc|codex|agy)\]\s*)+", "", name or tr.title or "").strip()
     base = " ".join(base.split())[:80]
-    return base or Path(cwd).name or "会话续接"
+    # Drop slash commands ("/model", "/compact") and 1-2 char stub titles ("思考", "hi").
+    if not base or base.startswith("/") or len(base) <= 2:
+        return Path(cwd).name or "会话续接"
+    return base
 
 
 def agy_prompt_text(tr: Transcript, blocks: List[Block], stats: dict, nonce: str,
@@ -2153,8 +2156,8 @@ def launch_tmux(target: str, sid: str, cwd: str, cmd: str, inner: Optional[str] 
 
 HANDOFF_MARKER = "〔以上"          # last line of the replayed transcript, see build_blocks
 # Busy indicators: Codex "Working (12s • esc to interrupt)"; CC spinner "✶ Thinking… (4m 30s · ↓ 18k tokens)";
-# agy footer "esc to cancel" (idle footer: "? for shortcuts"). Finished turns read "Worked for 1m 23s".
-BUSY_RE = re.compile(r"esc to interrupt|esc to cancel|Working \(\d|…\s*\(\s*(?:\d+h\s*)?(?:\d+m\s*)?\d+s\b")
+# agy footer "esc to cancel" OR Braille spinner ("⣷ Working..." / "⣽ ...") when custom statusLine hides the footer.
+BUSY_RE = re.compile(r"esc to interrupt|esc to cancel|Working \(\d|…\s*\(\s*(?:\d+h\s*)?(?:\d+m\s*)?\d+s\b|[\u2801-\u28ff]\s+\S")
 LOGGED_OUT_RE = re.compile(r"Not logged in|Please run /login|Invalid API key")
 RETIRE_QUIET_CHECKS = 6          # × 5 s of no busy indicator before the old pane is closed
 RETIRE_MAX_S = 6 * 3600          # not idle and free of dependents within 6 h → leave it alone
@@ -2186,6 +2189,14 @@ def verify_tmux(target: str, name: str, timeout: float = 150) -> Tuple[bool, str
     return False, f"{int(timeout)} 秒内没看到迁移结尾标记，去新窗口看一眼"
 
 
+def _agy_is_final_reply(top: dict) -> bool:
+    """True only for a final text-bearing PLANNER response with no pending tool calls."""
+    body = pb_msg(top, AGY_PAYLOAD[AGY_PLANNER])
+    if body.get(7):
+        return False
+    return bool((pb_str(body, 8) or pb_str(body, 1)).strip())
+
+
 def agy_handoff_conversation(nonce: str, since: float) -> Tuple[Optional[str], bool]:
     """(id of the agy conversation whose first message carries `nonce`, has agy answered it).
     agy's first message echoes the marker line into the pane, so the pane proves nothing;
@@ -2199,7 +2210,11 @@ def agy_handoff_conversation(nonce: str, since: float) -> Tuple[Optional[str], b
         first = next((i for i, (_, st, _, _) in enumerate(steps) if st == AGY_USER_INPUT), None)
         if first is None or nonce not in agy_user_text(pb_msg(steps[first][3], 19)):
             continue
-        return db.stem, any(st == AGY_PLANNER and status == AGY_DONE for _, st, status, _ in steps[first + 1:])
+        replied = any(
+            st == AGY_PLANNER and status == AGY_DONE and _agy_is_final_reply(top)
+            for _, st, status, top in steps[first + 1:]
+        )
+        return db.stem, replied
     return None, False
 
 
@@ -2499,7 +2514,10 @@ def cmd_convert(args, target: Optional[str]) -> None:
                 new_path = AGY_DIR / "conversations" / f"{new_id}.db"
                 resume = f"cd {shlex.quote(cwd)} && ( {home_env_shell()}; {resume_cmd(target, new_id, cmd, model=model, effort=effort)} )"
             if verified:
-                if name:
+                # Only inject TUI /rename when the user explicitly passed --name:
+                # otherwise let agy auto-name cleanly without popping up /rename in the pane
+                # or stamping stale CC titles (like "/model" or weeks-old ai-titles).
+                if args.name:
                     renamed = rename_agy_tmux(tmux_name, name, cid=new_id)
                 try:
                     prompt_file.unlink()            # now part of agy's own conversation DB (archive stays 7d)
@@ -2684,7 +2702,7 @@ def main() -> None:
                            help="目标引擎（默认：Claude Code → agy，agy / Codex → Claude Code）")
         p.add_argument("--target-cwd", help="新会话的工作目录（默认沿用原会话）")
         p.add_argument("--budget", type=int, help="回放历史的 token 预算（默认 codex 80000 / claude 120000 / agy 120000）")
-        p.add_argument("--name", help="新会话标题（默认 [cc]/[codex]/[agy] + 原标题；agy 在 tmux 下会通过 /rename 生效）")
+        p.add_argument("--name", help="新会话标题（默认 [cc]/[codex]/[agy] + 原标题；agy 仅在显式传 --name 时才调用 /rename，否则自动起名）")
         p.add_argument("--model", help="目标为 agy 时指定模型（如 gemini-4-neon-high）")
         p.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"], help="目标为 agy 时指定推理强度")
         p.add_argument("--before-compact", action="store_true",
